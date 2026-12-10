@@ -42,6 +42,23 @@ function formatDateRange(start, end) {
   return `${start.toLocaleDateString('en-US', opts)} – ${end.toLocaleDateString('en-US', opts)}`;
 }
 
+// Reads the chat question log written by the jim-portfolio-chat Worker
+// (shared KV namespace, keys `q:<ISO timestamp>:<random>`).
+async function chatQuestionsSince(env, sinceIso) {
+  if (!env.CHAT_KV) return null;
+  const out = [];
+  let cursor;
+  do {
+    const page = await env.CHAT_KV.list({ prefix: 'q:', cursor });
+    for (const k of page.keys) {
+      const ts = k.name.slice(2, 26);
+      if (ts >= sinceIso) out.push({ ts, q: (k.metadata && k.metadata.q) || '' });
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  return out.sort((a, b) => (a.ts < b.ts ? -1 : 1));
+}
+
 async function buildSummary(env) {
   const now = new Date();
   const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
@@ -84,6 +101,24 @@ async function buildSummary(env) {
 
   const dateRange = formatDateRange(weekAgo, now);
 
+  let chatSection = '';
+  try {
+    const questions = await chatQuestionsSince(env, weekAgo.toISOString());
+    if (questions) {
+      const list = questions
+        .map((e) => {
+          const when = new Date(e.ts).toLocaleString('en-US', {
+            timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+          });
+          return `  ${when} — ${e.q}`;
+        })
+        .join('\n');
+      chatSection = `\n\nChat questions this week (${questions.length}):\n${list || '  (none this week)'}`;
+    }
+  } catch (err) {
+    chatSection = `\n\nChat questions: couldn't load this week (${err.message}).`;
+  }
+
   const body = `Weekly traffic summary for your portfolio site (${dateRange}):
 
 Total visits: ${thisWeek} ${trend}
@@ -92,7 +127,7 @@ Top pages:
 ${topPages}
 
 Top referrers:
-${topRefs}
+${topRefs}${chatSection}
 
 Full dashboard: ${DASHBOARD_URL}`;
 
