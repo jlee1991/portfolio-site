@@ -4,3 +4,8 @@ compatibility_date = "2026-01-01"
 
 [triggers]
 crons = ["0 13 * * 1"]
+
+# Same KV namespace as the chat Worker, so the report can include chat questions.
+[[kv_namespaces]]
+binding = "CHAT_KV"
+id = "6441d343725046ba8edcafc4fb8f6097"

@@ -549,6 +549,7 @@
     font-size:0.76rem; padding:7px 12px; border-radius:100px; cursor:pointer; transition:border-color .2s, color .2s;
   }
   .chat-chip:hover{border-color:var(--cyan); color:var(--cyan);}
+  .chat-note{margin:0; padding:0 16px 10px; font-size:11px; color:var(--text-faint);}
   .chat-form{display:flex; gap:10px; padding:14px 16px; border-top:1px solid var(--border);}
   .chat-form input{
     flex:1; background:var(--bg-alt); border:1px solid var(--border-strong); color:var(--text);
@@ -1258,6 +1259,7 @@
       <input id="chatInput" type="text" placeholder="Ask a question…" aria-label="Ask a question" autocomplete="off">
       <button type="submit" aria-label="Send">→</button>
     </form>
+    <p class="chat-note">Questions are saved so Jim can see what people ask.</p>
   </div>
 </div>
 

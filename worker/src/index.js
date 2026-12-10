@@ -19,6 +19,12 @@ const MAX_HISTORY_TURNS = 6;
 const MAX_RESPONSE_TOKENS = 450;
 const MODEL = 'claude-haiku-4-5-20251001';
 
+// Question log: every question the AI answers is saved to KV under
+// `q:<ISO timestamp>:<random>` so Jim can review what visitors ask.
+// The visitor's IP is NOT stored. Entries expire after 90 days.
+const QUESTION_LOG_TTL_SECONDS = 60 * 60 * 24 * 90;
+const LOGGED_ANSWER_LENGTH = 600;
+
 const SYSTEM_PROMPT = `You are a portfolio assistant embedded on Jim Lee's personal job-seeking website. You answer visitor questions ONLY about Jim's professional background, work experience, skills, and career story, using the facts below.
 
 Rules:
@@ -70,8 +76,53 @@ async function incr(kv, key, ttlSeconds) {
   return next;
 }
 
+async function logQuestion(kv, question, answer) {
+  const ts = new Date().toISOString();
+  const key = `q:${ts}:${Math.random().toString(36).slice(2, 8)}`;
+  // The question goes in metadata too, so listing keys (weekly report,
+  // /questions page) can show it without a separate read per entry.
+  await kv.put(
+    key,
+    JSON.stringify({ t: ts, q: question, a: answer.slice(0, LOGGED_ANSWER_LENGTH) }),
+    { expirationTtl: QUESTION_LOG_TTL_SECONDS, metadata: { q: question.slice(0, 400) } }
+  );
+}
+
+// Private page listing logged questions, newest first:
+//   https://<worker-url>/questions?key=<ADMIN_KEY>&days=30
+// Disabled unless the ADMIN_KEY secret is set.
+async function listQuestions(request, env) {
+  const url = new URL(request.url);
+  if (!env.ADMIN_KEY || url.searchParams.get('key') !== env.ADMIN_KEY) {
+    return new Response('Not found', { status: 404 });
+  }
+  const days = Math.min(Number(url.searchParams.get('days')) || 30, 90);
+  const since = new Date(Date.now() - days * 86400000).toISOString();
+  const entries = [];
+  let cursor;
+  do {
+    const page = await env.CHAT_KV.list({ prefix: 'q:', cursor });
+    for (const k of page.keys) {
+      const ts = k.name.slice(2, 26);
+      if (ts >= since) entries.push({ ts, q: (k.metadata && k.metadata.q) || '' });
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  entries.sort((a, b) => (a.ts < b.ts ? 1 : -1));
+  const lines = entries.map((e) => {
+    const when = new Date(e.ts).toLocaleString('en-US', { timeZone: 'America/New_York' });
+    return `${when}  —  ${e.q}`;
+  });
+  const text = `${entries.length} question(s) in the last ${days} day(s), newest first (Eastern time):\n\n${lines.join('\n') || '(none yet)'}\n`;
+  return new Response(text, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
+    if (request.method === 'GET' && new URL(request.url).pathname === '/questions') {
+      return listQuestions(request, env);
+    }
+
     const origin = request.headers.get('Origin') || '';
     const headers = corsHeaders(origin);
 
@@ -192,6 +243,9 @@ export default {
     // one line -- a bad button is worse than no button.
     const VAGUE_FOLLOWUP_RE = /\bor\b.{0,40}\?|what (would|do) you (like|want)|what interests you|what('| i)s most useful|anything else you|what would be most/i;
     const cleanFollowUps = followUps.filter((f) => !VAGUE_FOLLOWUP_RE.test(f)).slice(0, 3);
+
+    // Save the question for Jim's review without delaying the response.
+    ctx.waitUntil(logQuestion(env.CHAT_KV, question, answer).catch(() => {}));
 
     return json({ answer, followUps: cleanFollowUps }, 200, headers);
   },
